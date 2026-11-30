@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "yamz8.omawish",
+  "name": "Omawish",
+  "version": "1.0.0",
+  "author": "yamz8",
+  "description": "A wishlist of things you want in Omarchy, handed to your agent to file as a suggestion",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Omawish",
+    "description": "Wishlist of Omarchy ideas. Hand one to your agent and it files the suggestion.",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
