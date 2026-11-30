@@ -30,6 +30,8 @@ Panel {
   property string writerKind: ""
   property string schedulingId: ""
   property var firing: ({})
+  property bool repoEnabled: false
+  property string repoRemote: ""
 
   readonly property string pluginDir: decodedUrl(Qt.resolvedUrl("."))
   readonly property string scriptPath: pluginDir + "omawish"
@@ -86,6 +88,18 @@ Panel {
     return morning.toLocaleTimeString(Qt.locale(Commons.I18n.formatLocale), "HH:mm")
   }
   readonly property string tomorrowLabel: strings.t("schedule.tomorrow").arg(morningTime)
+  readonly property string repoName: {
+    var remote = repoRemote
+    var slash = remote.lastIndexOf("/")
+    var name = slash >= 0 ? remote.substring(slash + 1) : remote
+    if (name.slice(-4) === ".git") name = name.slice(0, -4)
+    return name
+  }
+  readonly property string repoPrimaryLabel: {
+    if (!repoEnabled) return strings.t("repo.keep")
+    if (repoRemote === "") return strings.t("repo.github")
+    return strings.t("repo.sync")
+  }
 
   function decodedUrl(url) {
     var path = String(url || "").replace(/^file:\/\//, "")
@@ -348,7 +362,27 @@ Panel {
   onOpenedChanged: if (opened) {
     cursorActive = false
     reloadStore()
+    refreshRepo()
     Qt.callLater(function() { root.focusComposer() })
+  }
+
+  function refreshRepo() {
+    if (repoProbe.running || scriptPath === "") return
+    repoProbe.command = [scriptPath, "repo", "status"]
+    repoProbe.running = true
+  }
+
+  function applyRepoStatus(raw) {
+    var data = ({})
+    try { data = JSON.parse(raw || "{}") } catch (e) { data = ({}) }
+    repoEnabled = data.enabled === true
+    repoRemote = String(data.remote || "")
+  }
+
+  function runRepo(args) {
+    if (repoCmd.running) return
+    repoCmd.command = [scriptPath].concat(args)
+    repoCmd.running = true
   }
   onWishIndexChanged: scrollCursorIntoView()
 
@@ -393,6 +427,32 @@ Panel {
       root.clearDraftOnSuccess = false
     }
   }
+
+  Process {
+    id: repoProbe
+    stdout: StdioCollector { id: repoOut; waitForEnd: true }
+    onExited: function(code) {
+      if (code === 0) root.applyRepoStatus(repoOut.text)
+    }
+  }
+
+  Process {
+    id: repoCmd
+    onExited: function(code) {
+      root.refreshRepo()
+      root.reloadStore()
+      if (code === 0 && root.repoCmdWasGithub) {
+        Util.execArgv([
+          "omarchy-notification-send", "--app-name", "Omawish",
+          strings.t("notify.repoTitle"),
+          strings.t("notify.repoBody")
+        ])
+      }
+      root.repoCmdWasGithub = false
+    }
+  }
+
+  property bool repoCmdWasGithub: false
 
   Timer {
     id: scheduleTimer
@@ -701,6 +761,48 @@ Panel {
         }
 
         PanelSeparator { foreground: root.foreground }
+
+        Row {
+          width: parent.width
+          spacing: Style.spacing.sm
+
+          Button {
+            text: root.repoPrimaryLabel
+            fontSize: Style.font.caption
+            foreground: root.dim
+            accent: root.accent
+            fontFamily: root.fontFamily
+            enabled: !repoCmd.running
+            onClicked: {
+              if (!root.repoEnabled) root.runRepo(["repo", "on"])
+              else if (root.repoRemote === "") {
+                root.repoCmdWasGithub = true
+                root.runRepo(["repo", "github"])
+              } else root.runRepo(["repo", "sync"])
+            }
+          }
+
+          Button {
+            visible: root.repoEnabled
+            text: strings.t("repo.stop")
+            fontSize: Style.font.caption
+            foreground: root.dim
+            accent: root.accent
+            fontFamily: root.fontFamily
+            enabled: !repoCmd.running
+            onClicked: root.runRepo(["repo", "off"])
+          }
+
+          Text {
+            visible: root.repoRemote !== ""
+            textFormat: Text.PlainText
+            text: root.repoName
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            anchors.verticalCenter: parent.verticalCenter
+          }
+        }
       }
 
       Flickable {

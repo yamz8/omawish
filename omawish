@@ -28,6 +28,7 @@ usage() {
   echo "       omawish mark-open <id>" >&2
   echo "       omawish mark-filed <id> <discussion-url>" >&2
   echo "       omawish file [--print] <id> [notify-title] [notify-body]" >&2
+  echo "       omawish repo status|on|off|sync|github" >&2
 }
 
 die() {
@@ -79,6 +80,7 @@ write_store() {
   cat >"$tmp"
   jq -e . "$tmp" >/dev/null || { rm -f -- "$tmp"; die 1 "refusing to write invalid wishlist json"; }
   mv -f -- "$tmp" "$store"
+  commit_wishlist || true
 }
 
 cmd_add() {
@@ -302,6 +304,151 @@ cmd_file() {
   exec omarchy-agent --pick --prompt "$prompt"
 }
 
+# Optional git repo for the wishlist. Off until `repo on`. Wish text is only
+# ever file content; commit messages and GitHub commands are fixed strings.
+repo_enabled() {
+  [[ -f $store_dir/repo.on && -d $store_dir/.git ]]
+}
+
+write_list_readme() {
+  [[ -f $store_dir/README.md ]] && return 0
+  cat >"$store_dir/README.md" <<'EOF'
+# Omawish list
+
+A personal Omarchy wishlist, kept by the Omawish plugin.
+The wishes themselves are in wishes.json.
+EOF
+}
+
+write_list_ignore() {
+  cat >"$store_dir/.gitignore" <<'EOF'
+wishes.lock
+wishes.??????
+repo.on
+EOF
+}
+
+commit_wishlist() {
+  repo_enabled || return 0
+  git -C "$store_dir" add -- wishes.json .gitignore README.md
+  if git -C "$store_dir" diff --cached --quiet; then
+    return 0
+  fi
+  GIT_TERMINAL_PROMPT=0 git -C "$store_dir" commit -m "Update wishlist" >/dev/null
+}
+
+sanitize_remote() {
+  python3 - "$1" <<'PY'
+import sys
+raw = sys.argv[1]
+if "://" in raw:
+    scheme, rest = raw.split("://", 1)
+    rest = rest.split("@", 1)[-1]
+    print(scheme + "://" + rest.split("?", 1)[0].split("#", 1)[0])
+else:
+    print(raw)
+PY
+}
+
+remote_ref() {
+  if git -C "$store_dir" rev-parse --verify origin/main >/dev/null 2>&1; then
+    echo origin/main
+  elif git -C "$store_dir" rev-parse --verify origin/master >/dev/null 2>&1; then
+    echo origin/master
+  fi
+}
+
+merge_wish_files() {
+  jq -s '
+    def rank:
+      if .status == "filed" then 3
+      elif .status == "sent" then 2
+      elif .status == "scheduled" then 1
+      else 0 end;
+    def stamp: (.filedAt // .sentAt // .createdAt // "");
+    def better(a; b):
+      if (a | rank) != (b | rank) then
+        if (a | rank) > (b | rank) then a else b end
+      elif (a | stamp) >= (b | stamp) then a else b end;
+    ([.[].wishes[]])
+    | group_by(.id)
+    | map(reduce .[] as $item ({}; if . == {} then $item else better(.; $item) end))
+    | sort_by(.createdAt // "") | reverse
+    | .[0:100]
+    | {wishes: .}
+  ' "$1" "$2"
+}
+
+cmd_repo_status() {
+  local enabled=false remote="" name=""
+  if repo_enabled; then enabled=true; fi
+  if [[ -d $store_dir/.git ]] && git -C "$store_dir" remote get-url origin >/dev/null 2>&1; then
+    remote=$(sanitize_remote "$(git -C "$store_dir" remote get-url origin)")
+    name=${remote##*/}
+    name=${name%.git}
+  fi
+  jq -nc --argjson enabled "$enabled" --arg remote "$remote" --arg name "$name" \
+    '{enabled:$enabled, remote:$remote, name:$name}'
+}
+
+cmd_repo_on() {
+  mkdir -p -- "$store_dir"
+  ensure_store
+  write_list_readme
+  write_list_ignore
+  if [[ ! -d $store_dir/.git ]]; then
+    git init -b main --quiet "$store_dir"
+  fi
+  touch -- "$store_dir/repo.on"
+  commit_wishlist
+}
+
+cmd_repo_off() {
+  rm -f -- "$store_dir/repo.on"
+}
+
+cmd_repo_sync() {
+  repo_enabled || exit 0
+  commit_wishlist
+  git -C "$store_dir" remote get-url origin >/dev/null 2>&1 || return 0
+  GIT_TERMINAL_PROMPT=0 git -C "$store_dir" fetch origin
+  local ref
+  ref=$(remote_ref || true)
+  if [[ -n $ref ]]; then
+    if ! GIT_TERMINAL_PROMPT=0 git -C "$store_dir" merge --no-edit --allow-unrelated-histories "$ref"; then
+      local ours theirs merged
+      ours=$(mktemp "$store_dir/wishes.XXXXXX")
+      theirs=$(mktemp "$store_dir/wishes.XXXXXX")
+      merged=$(mktemp "$store_dir/wishes.XXXXXX")
+      git -C "$store_dir" show :2:wishes.json >"$ours" 2>/dev/null || cp -- "$store" "$ours"
+      git -C "$store_dir" show :3:wishes.json >"$theirs" 2>/dev/null || printf '%s\n' '{"wishes":[]}' >"$theirs"
+      merge_wish_files "$ours" "$theirs" >"$merged"
+      jq -e . "$merged" >/dev/null
+      mv -f -- "$merged" "$store"
+      rm -f -- "$ours" "$theirs"
+      git -C "$store_dir" add -- wishes.json
+      GIT_TERMINAL_PROMPT=0 git -C "$store_dir" commit --no-edit >/dev/null
+    fi
+  fi
+  GIT_TERMINAL_PROMPT=0 git -C "$store_dir" push -u origin HEAD
+}
+
+cmd_repo_github() {
+  [[ -z ${OMAWISH_NO_GH:-} ]] || die 12 "GitHub sync is disabled"
+  cmd_repo_on
+  local login
+  login=$(gh api user --jq .login)
+  [[ $login =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]] || die 12 "could not read the GitHub login"
+  if ! git -C "$store_dir" remote get-url origin >/dev/null 2>&1; then
+    if gh repo view "$login/omawish-list" >/dev/null 2>&1; then
+      git -C "$store_dir" remote add origin "https://github.com/$login/omawish-list.git"
+    else
+      gh repo create "$login/omawish-list" --private --source="$store_dir" --remote=origin --push
+    fi
+  fi
+  cmd_repo_sync
+}
+
 cmd=${1:-}
 shift || true
 case $cmd in
@@ -314,6 +461,16 @@ case $cmd in
   mark-open) cmd_mark_open "$@" ;;
   mark-filed) cmd_mark_filed "$@" ;;
   file) cmd_file "$@" ;;
+  repo)
+    case ${1:-} in
+      status) cmd_repo_status ;;
+      on) cmd_repo_on ;;
+      off) cmd_repo_off ;;
+      sync) cmd_repo_sync ;;
+      github) cmd_repo_github ;;
+      *) usage; die 1 "unknown repo command" ;;
+    esac
+    ;;
   -h|--help|"") usage; exit 0 ;;
   *) usage; die 1 "unknown command: $cmd" ;;
 esac

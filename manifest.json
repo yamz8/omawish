@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "yamz8.omawish",
   "name": "Omawish",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "author": "yamz8",
   "description": "A wishlist of things you want in Omarchy, handed to your agent to file as a suggestion",
   "kinds": ["bar-widget"],

@@ -45,5 +45,12 @@
   "notify.title": "Omawish",
   "notify.body": "Your agent has the wish. It will draft a suggestion and wait for you to approve it.",
   "notify.scheduledTitle": "Omawish",
-  "notify.scheduledBody": "It will be handed to your agent at %1."
+  "notify.scheduledBody": "It will be handed to your agent at %1.",
+  "repo.keep": "Keep this list in a repo",
+  "repo.github": "Sync to GitHub",
+  "repo.sync": "Sync",
+  "repo.stop": "Stop syncing",
+  "repo.local": "Local repo",
+  "notify.repoTitle": "Omawish",
+  "notify.repoBody": "This list is a private GitHub repo. Sync keeps it up to date."
 }
