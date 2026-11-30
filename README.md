@@ -18,6 +18,6 @@ Write a wish in the panel. Send it now, or schedule the send. Either way it is h
 
 The plugin itself depends only on what Omarchy already ships: `jq`, `python3`, `systemd-run`, and `omarchy-agent`. Filing a suggestion needs `gh` signed in to GitHub. It does not install packages or change other configuration.
 
-Keeping the list in its own repo is optional and off until you ask. In the panel, **Keep this list in a repo** makes a local git repo. **Sync to GitHub** then creates a private `omawish-list` repo on your account, or uses that repo if it already exists, and keeps the list in step. **Stop syncing** leaves the git history where it is and stops new commits. Wish text is stored as file content, never put into a shell command.
+Keeping the list in its own repo is optional and off until you ask. In the panel, **Keep this list in a repo** makes a local git repo. **Sync to GitHub** then creates a public `<username>-omawish-list` repo on that account, or uses it if it already exists, and keeps the list in step across machines. **Stop syncing** leaves the git history where it is and stops new commits. Wish text is stored as file content, never put into a shell command.
 
 License: MIT. See `LICENSE`.

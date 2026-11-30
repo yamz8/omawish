@@ -52,5 +52,5 @@
   "repo.stop": "Stop syncing",
   "repo.local": "Local repo",
   "notify.repoTitle": "Omawish",
-  "notify.repoBody": "This list is a private GitHub repo. Sync keeps it up to date."
+  "notify.repoBody": "This list is a public GitHub repo. Sync keeps it up to date across machines."
 }

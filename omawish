@@ -433,19 +433,27 @@ cmd_repo_sync() {
   GIT_TERMINAL_PROMPT=0 git -C "$store_dir" push -u origin HEAD
 }
 
+list_repo_slug() {
+  local login=$1
+  printf '%s/%s-omawish-list\n' "$login" "$login"
+}
+
 cmd_repo_github() {
   [[ -z ${OMAWISH_NO_GH:-} ]] || die 12 "GitHub sync is disabled"
   cmd_repo_on
-  local login
+  local login slug name
   login=$(gh api user --jq .login)
   [[ $login =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]] || die 12 "could not read the GitHub login"
+  slug=$(list_repo_slug "$login")
+  name=${slug#*/}
   if ! git -C "$store_dir" remote get-url origin >/dev/null 2>&1; then
-    if gh repo view "$login/omawish-list" >/dev/null 2>&1; then
-      git -C "$store_dir" remote add origin "https://github.com/$login/omawish-list.git"
+    if gh repo view "$slug" >/dev/null 2>&1; then
+      git -C "$store_dir" remote add origin "https://github.com/$slug.git"
     else
-      gh repo create "$login/omawish-list" --private --source="$store_dir" --remote=origin --push
+      gh repo create "$name" --public --source="$store_dir" --remote=origin --push
     fi
   fi
+  gh repo edit "$slug" --visibility public --accept-visibility-change-consequences >/dev/null 2>&1 || true
   cmd_repo_sync
 }
 

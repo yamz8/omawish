@@ -58,6 +58,31 @@ have_local=$(jq -r --arg id "$id" '.wishes[] | select(.id == $id) | .title' "$tm
 [[ $have_local == "$payload" ]] || fail "sync dropped the local wish"
 [[ ! -e $tmp/pwned ]] || fail "sync executed the title"
 
+# A second machine clones, adds a wish, and syncs it back.
+machine_b=$tmp/machine-b
+mkdir -p "$machine_b/omarchy"
+git clone --quiet "$tmp/origin.git" "$machine_b/omarchy/omawish"
+touch "$machine_b/omarchy/omawish/repo.on"
+b_id=$(XDG_STATE_HOME="$machine_b" "$script" add "from machine b")
+XDG_STATE_HOME="$machine_b" "$script" repo sync
+"$script" repo sync
+have_b=$(jq -r --arg id "$b_id" '.wishes[] | select(.id == $id) | .title' "$tmp/state/omarchy/omawish/wishes.json")
+[[ $have_b == "from machine b" ]] || fail "machine A did not receive machine B"
+XDG_STATE_HOME="$machine_b" "$script" repo sync
+have_a_on_b=$(XDG_STATE_HOME="$machine_b" jq -r --arg id "$id" '.wishes[] | select(.id == $id) | .title' "$machine_b/omarchy/omawish/wishes.json")
+[[ $have_a_on_b == "$payload" ]] || fail "machine B lost machine A's wish"
+
+# A filed copy of the same wish wins over an older open copy.
+jq --arg id "$id" '.wishes |= map(if .id == $id then .status = "filed" | .url = "https://github.com/omacom/omarchy/discussions/7" | .filedAt = "2099-06-01T00:00:00Z" else . end)' \
+  "$machine_b/omarchy/omawish/wishes.json" >"$machine_b/omarchy/omawish/wishes.json.new"
+mv "$machine_b/omarchy/omawish/wishes.json.new" "$machine_b/omarchy/omawish/wishes.json"
+git -C "$machine_b/omarchy/omawish" add -- wishes.json
+git -C "$machine_b/omarchy/omawish" commit -q -m "Update wishlist"
+git -C "$machine_b/omarchy/omawish" push -q origin HEAD
+"$script" repo sync
+filed=$(jq -r --arg id "$id" '.wishes[] | select(.id == $id) | .status' "$tmp/state/omarchy/omawish/wishes.json")
+[[ $filed == filed ]] || fail "filed status did not win"
+
 if "$script" repo github; then
   fail "github ran with OMAWISH_NO_GH"
 fi
