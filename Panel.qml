@@ -50,7 +50,7 @@ Panel {
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property string iconStar: "\u{F04CE}"
   readonly property string iconPlus: "\u{F0415}"
-  readonly property string iconSend: "\u{F048A}"
+  readonly property string iconSend: "\u{F0552}"
   readonly property string iconDelete: "\u{F01B4}"
   readonly property string iconOpen: "\u{F03CC}"
   readonly property string iconClock: "\u{F0954}"
