@@ -83,6 +83,38 @@ git -C "$machine_b/omarchy/omawish" push -q origin HEAD
 filed=$(jq -r --arg id "$id" '.wishes[] | select(.id == $id) | .status' "$tmp/state/omarchy/omawish/wishes.json")
 [[ $filed == filed ]] || fail "filed status did not win"
 
+# A wish removed on one machine while the other changed the list stays removed
+# after the conflicting merge, and a README edited on both sides keeps ours.
+XDG_STATE_HOME="$machine_b" "$script" repo sync
+gone_id=$("$script" add "remove me")
+"$script" repo sync
+XDG_STATE_HOME="$machine_b" "$script" repo sync
+"$script" remove "$gone_id"
+printf 'local readme\n' >"$tmp/state/omarchy/omawish/README.md"
+"$script" add "local change" >/dev/null
+b_new=$(XDG_STATE_HOME="$machine_b" "$script" add "b change while a removes")
+printf 'other readme\n' >"$machine_b/omarchy/omawish/README.md"
+XDG_STATE_HOME="$machine_b" "$script" add "touch readme commit" >/dev/null
+XDG_STATE_HOME="$machine_b" "$script" repo sync
+"$script" repo sync
+list=$tmp/state/omarchy/omawish/wishes.json
+[[ -z $(jq -r --arg id "$gone_id" '.wishes[] | select(.id == $id) | .id' "$list") ]] || fail "removed wish came back"
+[[ -n $(jq -r --arg id "$b_new" '.wishes[] | select(.id == $id) | .id' "$list") ]] || fail "conflicting merge dropped B's wish"
+[[ $(cat "$tmp/state/omarchy/omawish/README.md") == "local readme" ]] || fail "README conflict did not keep ours"
+[[ -z $(git -C "$tmp/state/omarchy/omawish" diff --name-only --diff-filter=U) ]] || fail "merge left conflicts"
+XDG_STATE_HOME="$machine_b" "$script" repo sync
+[[ -z $(jq -r --arg id "$gone_id" '.wishes[] | select(.id == $id) | .id' "$machine_b/omarchy/omawish/wishes.json") ]] \
+  || fail "machine B kept the removed wish"
+
+# A machine with no git identity still commits.
+(
+  export XDG_STATE_HOME="$tmp/noident" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL EMAIL
+  "$script" repo on
+  "$script" add "no identity" >/dev/null
+  [[ $(git -C "$tmp/noident/omarchy/omawish" log --format=%an -1) == Omawish ]] || fail "no-identity commit missing"
+)
+
 if "$script" repo github; then
   fail "github ran with OMAWISH_NO_GH"
 fi

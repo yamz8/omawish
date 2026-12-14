@@ -1,0 +1,39 @@
+name: Test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set a git identity for the tests
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+
+      - name: Shellcheck
+        run: shellcheck -S warning omawish test/*.sh
+
+      - name: Translations are valid JSON with the same keys as English
+        run: |
+          for f in i18n/*.json; do
+            jq -e . "$f" >/dev/null
+            diff <(jq -r 'keys[]' i18n/en.json) <(jq -r 'keys[]' "$f") || { echo "key mismatch: $f"; exit 1; }
+          done
+
+      - name: Store and handoff
+        run: bash test/file-wish-test.sh
+
+      - name: Wishlist repo
+        run: bash test/repo-test.sh
+
+      - name: Display parsing
+        run: node test/wishes-test.js

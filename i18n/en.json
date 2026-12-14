@@ -37,11 +37,10 @@
   "schedule.240": "4h",
   "schedule.240tip": "4 hours",
   "schedule.tomorrow": "Tomorrow %1",
-  "schedule.tomorrowTip": "Tomorrow morning",
   "schedule.minutes": "Minutes",
   "schedule.set": "Schedule",
   "schedule.clear": "Clear schedule",
-  "hint": "Enter sends now. S schedules it. Delete removes it.",
+  "hint": "Enter sends now · S schedules · Delete removes",
   "notify.title": "Omawish",
   "notify.body": "Your agent has the wish. It will draft a suggestion and wait for you to approve it.",
   "notify.scheduledTitle": "Omawish",
@@ -52,5 +51,13 @@
   "repo.stop": "Stop syncing",
   "repo.local": "Local repo",
   "notify.repoTitle": "Omawish",
-  "notify.repoBody": "This list is a public GitHub repo. Sync keeps it up to date across machines."
+  "notify.repoBody": "This list is a public GitHub repo. Sync keeps it up to date across machines.",
+  "hint.composer": "Enter adds it · ↓ goes to your list",
+  "hint.schedule": "Pick a time, or type minutes and press Enter · Esc cancels",
+  "repo.working": "Working…",
+  "repo.failed": "Couldn't update the repo: %1",
+  "repo.failedPlain": "Couldn't update the repo",
+  "repo.githubConfirm": "This creates a public GitHub repo on your account and pushes your wishes to it. Anyone can read them.",
+  "repo.githubConfirmAction": "Publish",
+  "hint.add": "Enter adds it to your list"
 }

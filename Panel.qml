@@ -32,6 +32,9 @@ Panel {
   property var firing: ({})
   property bool repoEnabled: false
   property string repoRemote: ""
+  property string repoError: ""
+  property bool confirmingGithub: false
+  property bool repoCmdWasGithub: false
 
   readonly property string pluginDir: decodedUrl(Qt.resolvedUrl("."))
   readonly property string scriptPath: pluginDir + "omawish"
@@ -88,6 +91,18 @@ Panel {
     return morning.toLocaleTimeString(Qt.locale(Commons.I18n.formatLocale), "HH:mm")
   }
   readonly property string tomorrowLabel: strings.t("schedule.tomorrow").arg(morningTime)
+  readonly property bool wishCursorShown: cursorActive && focusSection === "wishes" && wishes.length > 0
+  readonly property string hintText: {
+    if (schedulingId !== "") return strings.t("hint.schedule")
+    if (wishCursorShown) return strings.t("hint")
+    return wishes.length > 0 ? strings.t("hint.composer") : strings.t("hint.add")
+  }
+  readonly property string repoStatusText: {
+    if (repoCmd.running) return strings.t("repo.working")
+    if (repoRemote !== "") return repoName
+    if (repoEnabled) return strings.t("repo.local")
+    return ""
+  }
   readonly property string repoName: {
     var remote = repoRemote
     var slash = remote.lastIndexOf("/")
@@ -359,7 +374,9 @@ Panel {
   implicitHeight: button.implicitHeight
   readonly property real openPanelIndicatorWidth: button.paintedContentWidth
 
-  onOpenedChanged: if (opened) {
+  onOpenedChanged: if (!opened) {
+    confirmingGithub = false
+  } else {
     cursorActive = false
     reloadStore()
     refreshRepo()
@@ -381,8 +398,27 @@ Panel {
 
   function runRepo(args) {
     if (repoCmd.running) return
+    repoError = ""
+    repoCmdWasGithub = args.length > 1 && args[1] === "github"
     repoCmd.command = [scriptPath].concat(args)
     repoCmd.running = true
+  }
+
+  function repoPrimary() {
+    if (!repoEnabled) runRepo(["repo", "on"])
+    else if (repoRemote === "") confirmingGithub = true
+    else runRepo(["repo", "sync"])
+  }
+
+  // The script's last error line. It is English diagnostic text, shown as
+  // plain text and clipped.
+  function lastErrorLine(raw) {
+    var lines = String(raw || "").split("\n")
+    for (var i = lines.length - 1; i >= 0; i--) {
+      var line = lines[i].replace(/^omawish: /, "").replace(/[\u0000-\u001F\u007F]/g, " ").trim()
+      if (line.length > 0) return line.length > 160 ? line.slice(0, 160) + "…" : line
+    }
+    return ""
   }
   onWishIndexChanged: scrollCursorIntoView()
 
@@ -438,9 +474,14 @@ Panel {
 
   Process {
     id: repoCmd
+    stderr: StdioCollector { id: repoErr; waitForEnd: true }
     onExited: function(code) {
       root.refreshRepo()
       root.reloadStore()
+      if (code !== 0) {
+        var detail = root.lastErrorLine(repoErr.text)
+        root.repoError = detail ? strings.t("repo.failed").arg(detail) : strings.t("repo.failedPlain")
+      }
       if (code === 0 && root.repoCmdWasGithub) {
         Util.execArgv([
           "omarchy-notification-send", "--app-name", "Omawish",
@@ -451,8 +492,6 @@ Panel {
       root.repoCmdWasGithub = false
     }
   }
-
-  property bool repoCmdWasGithub: false
 
   Timer {
     id: scheduleTimer
@@ -508,8 +547,10 @@ Panel {
       id: keyCatcher
       property string titleText: titleField.text
       anchors.fill: parent
-      implicitHeight: headerColumn.implicitHeight + Style.space(10) + Math.max(listColumn.implicitHeight, Style.space(24))
-      blocked: titleField.activeFocus || minutesField.activeFocus
+      implicitHeight: headerColumn.implicitHeight + Style.space(8)
+        + Math.max(listColumn.implicitHeight, Style.space(24))
+        + Style.space(8) + footerColumn.implicitHeight
+      blocked: titleField.activeFocus || minutesField.activeFocus || githubConfirm.opened
       onMoveRequested: function(dx, dy) {
         if (!root.cursorActive) { root.cursorActive = true; return }
         root.moveCursor(dy)
@@ -685,7 +726,7 @@ Panel {
             Button {
               width: chips.chipWidth
               text: root.morningTime
-              tooltipText: strings.t("schedule.tomorrowTip")
+              tooltipText: root.tomorrowLabel
               bordered: true
               foreground: root.foreground
               accent: root.accent
@@ -761,48 +802,6 @@ Panel {
         }
 
         PanelSeparator { foreground: root.foreground }
-
-        Row {
-          width: parent.width
-          spacing: Style.spacing.sm
-
-          Button {
-            text: root.repoPrimaryLabel
-            fontSize: Style.font.caption
-            foreground: root.dim
-            accent: root.accent
-            fontFamily: root.fontFamily
-            enabled: !repoCmd.running
-            onClicked: {
-              if (!root.repoEnabled) root.runRepo(["repo", "on"])
-              else if (root.repoRemote === "") {
-                root.repoCmdWasGithub = true
-                root.runRepo(["repo", "github"])
-              } else root.runRepo(["repo", "sync"])
-            }
-          }
-
-          Button {
-            visible: root.repoEnabled
-            text: strings.t("repo.stop")
-            fontSize: Style.font.caption
-            foreground: root.dim
-            accent: root.accent
-            fontFamily: root.fontFamily
-            enabled: !repoCmd.running
-            onClicked: root.runRepo(["repo", "off"])
-          }
-
-          Text {
-            visible: root.repoRemote !== ""
-            textFormat: Text.PlainText
-            text: root.repoName
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            anchors.verticalCenter: parent.verticalCenter
-          }
-        }
       }
 
       Flickable {
@@ -811,7 +810,8 @@ Panel {
         anchors.topMargin: Style.space(8)
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: parent.bottom
+        anchors.bottom: footerColumn.top
+        anchors.bottomMargin: Style.space(8)
         contentWidth: width
         contentHeight: listColumn.implicitHeight
         clip: true
@@ -864,7 +864,121 @@ Panel {
               }
             }
           }
+        }
+      }
 
+      Column {
+        id: footerColumn
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        spacing: Style.spacing.labelGap
+
+        PanelSeparator { foreground: root.foreground }
+
+        // The keys for wherever the keyboard is. Its room stays the same so
+        // nothing shifts as the cursor moves.
+        Text {
+          width: parent.width
+          textFormat: Text.PlainText
+          text: root.hintText
+          wrapMode: Text.WordWrap
+          maximumLineCount: 2
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+        }
+
+        Item {
+          width: parent.width
+          implicitHeight: Math.max(repoPrimaryButton.implicitHeight, repoLabel.implicitHeight)
+
+          Row {
+            id: repoButtons
+            anchors.left: parent.left
+            anchors.leftMargin: -Style.spacing.sm
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 0
+
+            Button {
+              id: repoPrimaryButton
+              text: root.repoPrimaryLabel
+              fontSize: Style.font.caption
+              foreground: root.dim
+              accent: root.accent
+              fontFamily: root.fontFamily
+              horizontalPadding: Style.spacing.sm
+              enabled: !repoCmd.running
+              onClicked: root.repoPrimary()
+            }
+
+            Button {
+              visible: root.repoEnabled
+              text: strings.t("repo.stop")
+              fontSize: Style.font.caption
+              foreground: root.dim
+              accent: root.accent
+              fontFamily: root.fontFamily
+              horizontalPadding: Style.spacing.sm
+              enabled: !repoCmd.running
+              onClicked: root.runRepo(["repo", "off"])
+            }
+          }
+
+          Text {
+            id: repoLabel
+            anchors.right: parent.right
+            anchors.left: repoButtons.right
+            anchors.leftMargin: Style.spacing.sm
+            anchors.verticalCenter: parent.verticalCenter
+            horizontalAlignment: Text.AlignRight
+            textFormat: Text.PlainText
+            text: root.repoStatusText
+            elide: Text.ElideMiddle
+            color: repoCmd.running ? root.accent : root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+        }
+
+        Text {
+          visible: root.repoError !== ""
+          width: parent.width
+          textFormat: Text.PlainText
+          text: root.repoError
+          wrapMode: Text.WordWrap
+          maximumLineCount: 3
+          elide: Text.ElideRight
+          color: root.urgent
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+        }
+      }
+
+      // Asked once, before a public repo is made and the list pushed to it.
+      ConfirmDialog {
+        id: githubConfirm
+        anchors.fill: parent
+        z: 20
+        opened: root.confirmingGithub
+        message: strings.t("repo.githubConfirm")
+        confirmText: strings.t("repo.githubConfirmAction")
+        foreground: root.foreground
+        background: Commons.Color.popups.background
+        fontFamily: root.fontFamily
+        onOpenedChanged: {
+          selectedIndex = 0
+          if (opened) forceActiveFocus()
+          else keyCatcher.forceActiveFocus()
+        }
+        Keys.onPressed: function(event) {
+          handleKey(event)
+          event.accepted = true
+        }
+        onCanceled: root.confirmingGithub = false
+        onConfirmed: {
+          root.confirmingGithub = false
+          root.runRepo(["repo", "github"])
         }
       }
     }
@@ -889,7 +1003,7 @@ Panel {
     hasCursor: root.cursorActive && root.focusSection === "wishes" && root.wishIndex === rowIndex
     foreground: root.foreground
     accent: root.accent
-    implicitHeight: textCol.implicitHeight + Style.spacing.rowPaddingX
+    implicitHeight: textCol.implicitHeight + Style.spacing.rowPaddingX + Style.spacing.xs
 
     MouseArea {
       anchors.fill: parent
@@ -900,11 +1014,17 @@ Panel {
       onClicked: root.setWishCursor(row.rowIndex)
     }
 
+    // A fixed box, so every title starts at the same edge whatever the
+    // status glyph's width. It sits on the title's first line.
     Text {
       id: mark
+      width: Style.font.icon + Style.spacing.xs
       anchors.left: parent.left
       anchors.leftMargin: Style.spacing.rowPaddingX
-      anchors.verticalCenter: parent.verticalCenter
+      anchors.top: textCol.top
+      height: titleText.font.pixelSize * 1.4
+      horizontalAlignment: Text.AlignHCenter
+      verticalAlignment: Text.AlignVCenter
       textFormat: Text.PlainText
       text: row.mark
       color: row.waiting ? root.accent : root.dim
@@ -917,76 +1037,92 @@ Panel {
       anchors.left: mark.right
       anchors.leftMargin: Style.spacing.controlGap
       anchors.right: parent.right
-      anchors.rightMargin: row.hasCursor ? actions.implicitWidth + Style.spacing.md : Style.spacing.rowPaddingX
+      anchors.rightMargin: Style.spacing.sm
       anchors.verticalCenter: parent.verticalCenter
       spacing: Style.spacing.xxs
 
       Text {
-        width: parent.width
+        id: titleText
+        width: parent.width - Style.spacing.xs
         textFormat: Text.PlainText
         text: row.wish ? row.wish.title : ""
+        wrapMode: Text.Wrap
+        maximumLineCount: 2
         elide: Text.ElideRight
+        lineHeight: 1.1
         color: row.filed ? root.dim : root.foreground
         font.family: root.fontFamily
         font.pixelSize: Style.font.body
       }
 
-      Text {
-        visible: row.wish && row.wish.status !== "open"
+      // Status on the left, the row's actions on the right. The actions are
+      // hidden by opacity, not removed, so the row keeps its height as the
+      // cursor moves and nothing jumps.
+      Item {
         width: parent.width
-        textFormat: Text.PlainText
-        text: root.statusText(row.wish)
-        elide: Text.ElideRight
-        color: row.waiting ? root.accent : root.dim
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.caption
-      }
-    }
+        // Sized to the status text; the buttons are taller and spill into
+        // the row's padding instead of spacing every row out.
+        implicitHeight: statusLine.implicitHeight
 
-    Row {
-      id: actions
-      z: 1
-      anchors.right: parent.right
-      anchors.rightMargin: Style.spacing.sm
-      anchors.verticalCenter: parent.verticalCenter
-      spacing: Style.spacing.xxs
-      visible: row.hasCursor
+        Text {
+          id: statusLine
+          anchors.left: parent.left
+          anchors.right: actions.left
+          anchors.rightMargin: Style.spacing.sm
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: root.statusText(row.wish)
+          elide: Text.ElideRight
+          color: row.waiting ? root.accent : root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+        }
 
-      PanelActionButton {
-        visible: row.canSchedule
-        iconText: root.iconClock
-        tooltipText: row.wish && row.wish.status === "scheduled" ? strings.t("wish.reschedule") : strings.t("wish.schedule")
-        foreground: root.foreground
-        fontFamily: root.fontFamily
-        onClicked: if (row.wish) root.openSchedule(row.wish.id)
-      }
+        Row {
+          id: actions
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: Style.spacing.xxs
+          opacity: row.hasCursor ? 1 : 0
+          enabled: row.hasCursor
 
-      PanelActionButton {
-        visible: row.wish && row.wish.url !== ""
-        iconText: root.iconOpen
-        tooltipText: strings.t("wish.open")
-        foreground: root.foreground
-        fontFamily: root.fontFamily
-        onClicked: root.openDiscussion(row.wish.url)
-      }
+          PanelActionButton {
+            visible: row.canSchedule
+            iconText: root.iconClock
+            tooltipText: row.wish && row.wish.status === "scheduled" ? strings.t("wish.reschedule") : strings.t("wish.schedule")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onClicked: if (row.wish) root.openSchedule(row.wish.id)
+          }
 
-      PanelActionButton {
-        iconText: root.iconSend
-        tooltipText: row.wish && (row.wish.status === "sent" || row.wish.status === "filed")
-          ? strings.t("wish.fileAgain")
-          : strings.t("wish.file")
-        foreground: root.foreground
-        fontFamily: root.fontFamily
-        onClicked: if (row.wish) root.fileWish(row.wish.id)
-      }
+          PanelActionButton {
+            visible: !!row.wish && row.wish.url !== ""
+            iconText: root.iconOpen
+            tooltipText: strings.t("wish.open")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onClicked: root.openDiscussion(row.wish.url)
+          }
 
-      PanelActionButton {
-        iconText: root.iconDelete
-        tooltipText: strings.t("wish.remove")
-        foreground: root.foreground
-        hoverColor: root.urgent
-        fontFamily: root.fontFamily
-        onClicked: if (row.wish) root.removeWish(row.wish.id)
+          PanelActionButton {
+            iconText: root.iconSend
+            tooltipText: row.wish && (row.wish.status === "sent" || row.wish.status === "filed")
+              ? strings.t("wish.fileAgain")
+              : strings.t("wish.file")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onClicked: if (row.wish) root.fileWish(row.wish.id)
+          }
+
+          PanelActionButton {
+            iconText: root.iconDelete
+            tooltipText: strings.t("wish.remove")
+            foreground: root.foreground
+            hoverColor: root.urgent
+            fontFamily: root.fontFamily
+            onClicked: if (row.wish) root.removeWish(row.wish.id)
+          }
+        }
       }
     }
   }

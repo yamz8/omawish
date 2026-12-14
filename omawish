@@ -191,7 +191,12 @@ cmd_remove() {
   local id=${1:-}
   require_wish "$id"
   disarm_timer "$id"
-  jq --arg id "$id" '.wishes |= map(select(.id != $id))' "$store" | write_store
+  # The id is kept in .removed so a sync with another machine does not bring
+  # the wish back. Only the newest 500 are kept.
+  jq --arg id "$id" '
+    .wishes |= map(select(.id != $id))
+    | .removed = (((.removed // []) - [$id]) + [$id] | .[-500:])
+  ' "$store" | write_store
 }
 
 cmd_mark_sent() {
@@ -328,13 +333,23 @@ repo.on
 EOF
 }
 
+# git in the list's folder. A machine with no git identity still gets commits,
+# under a fixed placeholder name, instead of failing.
+list_git() {
+  local ident=()
+  if ! git -C "$store_dir" config user.email >/dev/null 2>&1; then
+    ident=(-c user.name=Omawish -c user.email=omawish@localhost)
+  fi
+  GIT_TERMINAL_PROMPT=0 git "${ident[@]}" -C "$store_dir" "$@"
+}
+
 commit_wishlist() {
   repo_enabled || return 0
-  git -C "$store_dir" add -- wishes.json .gitignore README.md
-  if git -C "$store_dir" diff --cached --quiet; then
+  list_git add -- wishes.json .gitignore README.md
+  if list_git diff --cached --quiet; then
     return 0
   fi
-  GIT_TERMINAL_PROMPT=0 git -C "$store_dir" commit -m "Update wishlist" >/dev/null
+  list_git commit --quiet -m "Update wishlist"
 }
 
 sanitize_remote() {
@@ -370,12 +385,14 @@ merge_wish_files() {
       if (a | rank) != (b | rank) then
         if (a | rank) > (b | rank) then a else b end
       elif (a | stamp) >= (b | stamp) then a else b end;
-    ([.[].wishes[]])
+    ([.[].removed // [] | .[]] | unique) as $removed
+    | ([.[].wishes[]])
+    | map(select(.id as $id | $removed | index($id) | not))
     | group_by(.id)
     | map(reduce .[] as $item ({}; if . == {} then $item else better(.; $item) end))
     | sort_by(.createdAt // "") | reverse
     | .[0:100]
-    | {wishes: .}
+    | {wishes: ., removed: ($removed | .[-500:])}
   ' "$1" "$2"
 }
 
@@ -392,7 +409,7 @@ cmd_repo_status() {
 }
 
 cmd_repo_on() {
-  mkdir -p -- "$store_dir"
+  with_lock
   ensure_store
   write_list_readme
   write_list_ignore
@@ -409,28 +426,56 @@ cmd_repo_off() {
 
 cmd_repo_sync() {
   repo_enabled || exit 0
+  with_lock
   commit_wishlist
-  git -C "$store_dir" remote get-url origin >/dev/null 2>&1 || return 0
-  GIT_TERMINAL_PROMPT=0 git -C "$store_dir" fetch origin
+  list_git remote get-url origin >/dev/null 2>&1 || return 0
+  list_git fetch --quiet origin
   local ref
   ref=$(remote_ref || true)
-  if [[ -n $ref ]]; then
-    if ! GIT_TERMINAL_PROMPT=0 git -C "$store_dir" merge --no-edit --allow-unrelated-histories "$ref"; then
-      local ours theirs merged
-      ours=$(mktemp "$store_dir/wishes.XXXXXX")
-      theirs=$(mktemp "$store_dir/wishes.XXXXXX")
-      merged=$(mktemp "$store_dir/wishes.XXXXXX")
-      git -C "$store_dir" show :2:wishes.json >"$ours" 2>/dev/null || cp -- "$store" "$ours"
-      git -C "$store_dir" show :3:wishes.json >"$theirs" 2>/dev/null || printf '%s\n' '{"wishes":[]}' >"$theirs"
-      merge_wish_files "$ours" "$theirs" >"$merged"
-      jq -e . "$merged" >/dev/null
-      mv -f -- "$merged" "$store"
-      rm -f -- "$ours" "$theirs"
-      git -C "$store_dir" add -- wishes.json
-      GIT_TERMINAL_PROMPT=0 git -C "$store_dir" commit --no-edit >/dev/null
-    fi
+  if [[ -n $ref ]] && ! list_git merge --quiet --no-edit --allow-unrelated-histories "$ref" >/dev/null 2>&1; then
+    resolve_merge
   fi
-  GIT_TERMINAL_PROMPT=0 git -C "$store_dir" push -u origin HEAD
+  list_git push --quiet -u origin HEAD
+}
+
+# A merge that stopped on a conflict. wishes.json is merged record by record;
+# the README and .gitignore this plugin wrote keep this machine's copy.
+# Anything else is not ours to guess at, so the merge is abandoned.
+resolve_merge() {
+  local conflicted path
+  conflicted=$(list_git diff --name-only --diff-filter=U)
+  if [[ -z $conflicted ]]; then
+    list_git merge --abort >/dev/null 2>&1 || true
+    die 11 "could not merge the list from GitHub"
+  fi
+  while IFS= read -r path; do
+    case $path in
+      wishes.json)
+        local ours theirs merged
+        ours=$(mktemp "$store_dir/wishes.XXXXXX")
+        theirs=$(mktemp "$store_dir/wishes.XXXXXX")
+        merged=$(mktemp "$store_dir/wishes.XXXXXX")
+        list_git show :2:wishes.json >"$ours" 2>/dev/null || printf '%s\n' '{"wishes":[]}' >"$ours"
+        list_git show :3:wishes.json >"$theirs" 2>/dev/null || printf '%s\n' '{"wishes":[]}' >"$theirs"
+        if ! merge_wish_files "$ours" "$theirs" >"$merged" || ! jq -e '.wishes | type == "array"' "$merged" >/dev/null; then
+          rm -f -- "$ours" "$theirs" "$merged"
+          list_git merge --abort >/dev/null 2>&1 || true
+          die 11 "could not merge the two wishlists"
+        fi
+        mv -f -- "$merged" "$store"
+        rm -f -- "$ours" "$theirs"
+        ;;
+      README.md|.gitignore)
+        list_git checkout --ours -- "$path" 2>/dev/null || list_git show ":3:$path" >"$store_dir/$path"
+        ;;
+      *)
+        list_git merge --abort >/dev/null 2>&1 || true
+        die 11 "the GitHub copy has a conflicting $path; fix it there and sync again"
+        ;;
+    esac
+    list_git add -- "$path"
+  done <<<"$conflicted"
+  list_git commit --quiet --no-edit
 }
 
 list_repo_slug() {
@@ -440,20 +485,24 @@ list_repo_slug() {
 
 cmd_repo_github() {
   [[ -z ${OMAWISH_NO_GH:-} ]] || die 12 "GitHub sync is disabled"
+  command -v gh >/dev/null 2>&1 || die 12 "GitHub sync needs the gh command"
+  gh auth status >/dev/null 2>&1 || die 12 "gh is not signed in; run gh auth login"
   cmd_repo_on
   local login slug name
-  login=$(gh api user --jq .login)
+  login=$(gh api user --jq .login) || die 12 "could not read the GitHub login"
   [[ $login =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]] || die 12 "could not read the GitHub login"
   slug=$(list_repo_slug "$login")
   name=${slug#*/}
-  if ! git -C "$store_dir" remote get-url origin >/dev/null 2>&1; then
+  # A repo that already exists is used as it is. Its visibility is never
+  # changed: a private list stays private.
+  if ! list_git remote get-url origin >/dev/null 2>&1; then
     if gh repo view "$slug" >/dev/null 2>&1; then
-      git -C "$store_dir" remote add origin "https://github.com/$slug.git"
+      list_git remote add origin "https://github.com/$slug.git"
     else
-      gh repo create "$name" --public --source="$store_dir" --remote=origin --push
+      gh repo create "$name" --public --description "My Omarchy wishlist, kept by Omawish" >/dev/null
+      list_git remote add origin "https://github.com/$slug.git"
     fi
   fi
-  gh repo edit "$slug" --visibility public --accept-visibility-change-consequences >/dev/null 2>&1 || true
   cmd_repo_sync
 }
 
