@@ -7,10 +7,12 @@ import qs.Commons as Commons
 import qs.Ui
 import "wishes.js" as Wishes
 
-// Wishlist on the bar. Adding and removing go through the omawish script, so
-// the agent that files a wish writes the same file under the same lock.
-// Triggering a wish does not post it: the script hands it to the default
-// agent the way omarchy agent crash hands over a diagnosis.
+// Your list of things you want in Omarchy, on the bar. Every change goes
+// through the omawish script, so the agent that reports back writes the same
+// file under the same lock. Sending an item posts nothing: the script hands it
+// to an agent with the omarchy-contribute skill, the way omarchy agent crash
+// hands a crash to omarchy-diagnose-crash, and the agent records what it
+// filed back on the item.
 Panel {
   id: root
   moduleName: "yamz8.omawish"
@@ -27,14 +29,6 @@ Panel {
   property bool cursorActive: false
   property string draftError: ""
   property bool clearDraftOnSuccess: false
-  property string writerKind: ""
-  property string schedulingId: ""
-  property var firing: ({})
-  property bool repoEnabled: false
-  property string repoRemote: ""
-  property string repoError: ""
-  property bool confirmingGithub: false
-  property bool repoCmdWasGithub: false
 
   readonly property string pluginDir: decodedUrl(Qt.resolvedUrl("."))
   readonly property string scriptPath: pluginDir + "omawish"
@@ -53,13 +47,13 @@ Panel {
   readonly property color accent: Commons.Color.accent
   readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
-  readonly property string iconStar: "\u{F04CE}"
+  readonly property string iconBulb: "\u{F06E9}"
   readonly property string iconPlus: "\u{F0415}"
   readonly property string iconSend: "\u{F0552}"
   readonly property string iconDelete: "\u{F01B4}"
   readonly property string iconOpen: "\u{F03CC}"
-  readonly property string iconClock: "\u{F0954}"
   readonly property string iconCheck: "\u{F012C}"
+  readonly property string iconPutBack: "\u{F054C}"
 
   readonly property string barTooltip: shownCount === 0
     ? strings.t("bar.tooltipEmpty")
@@ -73,47 +67,27 @@ Panel {
     if (draftError === "full") return strings.t("composer.full")
     if (draftError === "corrupt") return strings.t("store.corrupt")
     if (draftError === "failed") return strings.t("composer.failed")
-    if (draftError === "minutes") return strings.t("composer.minutes")
     return ""
   }
-  readonly property string schedulingTitle: {
-    for (var i = 0; i < wishes.length; i++)
-      if (wishes[i].id === schedulingId) return wishes[i].title
-    return ""
-  }
-  readonly property bool schedulingExisting: {
-    for (var i = 0; i < wishes.length; i++)
-      if (wishes[i].id === schedulingId && wishes[i].status === "scheduled") return true
-    return false
-  }
-  readonly property string morningTime: {
-    var morning = new Date(2026, 0, 1, 9, 0, 0)
-    return morning.toLocaleTimeString(Qt.locale(Commons.I18n.formatLocale), "HH:mm")
-  }
-  readonly property string tomorrowLabel: strings.t("schedule.tomorrow").arg(morningTime)
   readonly property bool wishCursorShown: cursorActive && focusSection === "wishes" && wishes.length > 0
   readonly property string hintText: {
-    if (schedulingId !== "") return strings.t("hint.schedule")
-    if (wishCursorShown) return strings.t("hint")
+    if (wishCursorShown) {
+      var group = Wishes.group(selectedWish())
+      if (group === "agent") return strings.t("hint.sent")
+      if (group === "filed") return strings.t("hint.filed")
+      return strings.t("hint")
+    }
     return wishes.length > 0 ? strings.t("hint.composer") : strings.t("hint.add")
   }
-  readonly property string repoStatusText: {
-    if (repoCmd.running) return strings.t("repo.working")
-    if (repoRemote !== "") return repoName
-    if (repoEnabled) return strings.t("repo.local")
-    return ""
-  }
-  readonly property string repoName: {
-    var remote = repoRemote
-    var slash = remote.lastIndexOf("/")
-    var name = slash >= 0 ? remote.substring(slash + 1) : remote
-    if (name.slice(-4) === ".git") name = name.slice(0, -4)
-    return name
-  }
-  readonly property string repoPrimaryLabel: {
-    if (!repoEnabled) return strings.t("repo.keep")
-    if (repoRemote === "") return strings.t("repo.github")
-    return strings.t("repo.sync")
+  // Section headers only once there is more than one kind of item.
+  readonly property bool sectioned: {
+    var seen = ({})
+    var kinds = 0
+    for (var i = 0; i < wishes.length; i++) {
+      var group = Wishes.group(wishes[i])
+      if (!seen[group]) { seen[group] = true; kinds++ }
+    }
+    return kinds > 1
   }
 
   function decodedUrl(url) {
@@ -130,15 +104,6 @@ Panel {
 
   onWishesChanged: {
     if (wishIndex >= wishes.length) wishIndex = Math.max(0, wishes.length - 1)
-    var stillThere = false
-    var keep = ({})
-    for (var i = 0; i < wishes.length; i++) {
-      if (wishes[i].id === schedulingId) stillThere = true
-      if (wishes[i].status === "scheduled" && firing[wishes[i].id]) keep[wishes[i].id] = true
-    }
-    if (!stillThere) schedulingId = ""
-    firing = keep
-    armSchedule()
   }
 
   function reloadStore() {
@@ -146,10 +111,9 @@ Panel {
     storeFile.reload()
   }
 
-  function runWriter(args, clearOnSuccess, kind) {
+  function runWriter(args, clearOnSuccess) {
     if (writer.running) return false
     clearDraftOnSuccess = clearOnSuccess === true
-    writerKind = kind || ""
     writer.command = [scriptPath].concat(args)
     writer.running = true
     return true
@@ -176,117 +140,22 @@ Panel {
       return
     }
     draftError = ""
-    runWriter(["add", title], true, "add")
+    runWriter(["add", title], true)
   }
 
-  function formatWhen(iso) {
-    var ms = Date.parse(String(iso || ""))
-    if (isNaN(ms)) return ""
-    return new Date(ms).toLocaleString(Qt.locale(Commons.I18n.formatLocale), "ddd HH:mm")
-  }
-
-  function minutesUntilTomorrowMorning() {
-    var now = new Date()
-    var target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0, 0)
-    return Math.max(1, Math.round((target.getTime() - now.getTime()) / 60000))
-  }
-
-  function openSchedule(id) {
-    var wishId = String(id || "")
-    if (!/^w[a-z0-9]+$/.test(wishId)) return
-    schedulingId = wishId
-    focusSection = "schedule"
-    cursorActive = true
-    Qt.callLater(function() {
-      if (panel.loadedContent) panel.loadedContent.focusMinutes()
-    })
-  }
-
-  function closeSchedule() {
-    schedulingId = ""
-    if (focusSection === "schedule") focusSection = "wishes"
-  }
-
-  function scheduleMinutes(minutes) {
-    var wishId = schedulingId
-    if (!/^w[a-z0-9]+$/.test(wishId)) return
-    var count = Math.round(Number(minutes))
-    if (!(count >= 1 && count <= 10080)) {
-      draftError = "minutes"
-      return
-    }
-    draftError = ""
-    runWriter(["schedule", wishId, String(count)], false, "schedule")
-  }
-
-  function clearSchedule() {
-    var wishId = schedulingId
-    if (!/^w[a-z0-9]+$/.test(wishId)) return
-    runWriter(["unschedule", wishId], false, "unschedule")
-    closeSchedule()
-  }
-
-  function notifyScheduled(iso) {
-    var when = formatWhen(iso)
-    if (!when) return
-    Util.execArgv([
-      "omarchy-notification-send", "--app-name", "Omawish", "-g", iconClock,
-      strings.t("notify.scheduledTitle"),
-      strings.t("notify.scheduledBody").arg(when)
-    ])
-  }
-
-  function fireDue() {
-    var due = Wishes.dueIds(wishes, Date.now())
-    var next = ({})
-    for (var key in firing) next[key] = true
-    for (var i = 0; i < due.length; i++) {
-      if (next[due[i]]) continue
-      next[due[i]] = true
-      fileWish(due[i])
-    }
-    firing = next
-  }
-
-  // Armed only while a send is waiting. A missed time is sent on the next
-  // load. The session timer is the alarm; this catches one the timer missed.
-  function armSchedule() {
-    if (moduleName === "preview") {
-      scheduleTimer.running = false
-      return
-    }
-    var now = Date.now()
-    var due = Wishes.dueIds(wishes, now)
-    for (var i = 0; i < due.length; i++) {
-      if (!firing[due[i]]) {
-        fireDue()
-        scheduleTimer.interval = 2000
-        scheduleTimer.restart()
-        return
-      }
-    }
-    var next = Wishes.nextSendAt(wishes, now)
-    if (!next) {
-      scheduleTimer.running = false
-      return
-    }
-    var wait = Date.parse(next) - now
-    if (!(wait > 0)) wait = 1
-    if (wait > 2000000000) wait = 2000000000
-    scheduleTimer.interval = wait
-    scheduleTimer.restart()
-  }
-
-  function fileWish(id) {
+  // The agent opens in its own terminal, like the agents panel's starters.
+  function contribute(id) {
     var wishId = String(id || "")
     if (!/^w[a-z0-9]+$/.test(wishId)) return false
-    Util.execArgv([
-      scriptPath, "file", wishId,
-      strings.t("notify.title"),
-      strings.t("notify.body")
-    ])
-    reloadSoon.restart()
+    root.close()
+    Util.execArgv([scriptPath, "contribute", wishId])
     return true
+  }
+
+  function putBack(id) {
+    var wishId = String(id || "")
+    if (!/^w[a-z0-9]+$/.test(wishId)) return
+    runWriter(["mark-open", wishId], false)
   }
 
   function removeWish(id) {
@@ -295,9 +164,10 @@ Panel {
     runWriter(["remove", wishId], false)
   }
 
-  function openDiscussion(url) {
-    var safe = Wishes.safeUrl(url)
+  function openLink(link) {
+    var safe = link ? Wishes.safeUrl(link.url) : ""
     if (!safe) return
+    root.close()
     Util.execArgv(["xdg-open", safe])
   }
 
@@ -337,7 +207,9 @@ Panel {
       return
     }
     var wish = selectedWish()
-    if (wish) fileWish(wish.id)
+    if (!wish) return
+    if (wish.status === "filed") openLink(Wishes.latestLink(wish))
+    else contribute(wish.id)
   }
 
   function deleteCursor() {
@@ -359,13 +231,25 @@ Panel {
 
   function statusText(wish) {
     if (!wish) return ""
-    if (wish.status === "scheduled") {
-      var when = formatWhen(wish.sendAt)
-      return when ? strings.t("wish.statusScheduled").arg(when) : strings.t("wish.statusOpen")
-    }
     if (wish.status === "sent") return strings.t("wish.statusSent")
-    if (wish.status === "filed") return strings.t("wish.statusFiled")
+    if (wish.status === "filed") return linksText(wish)
     return strings.t("wish.statusOpen")
+  }
+
+  // "PR #34 · Discussion #12": newest first, so a long line loses the oldest.
+  // Numbers stay as GitHub writes them; they are names, not amounts.
+  function linksText(wish) {
+    var parts = []
+    var links = wish && wish.links ? wish.links : []
+    for (var i = links.length - 1; i >= 0; i--)
+      parts.push(strings.t("link." + links[i].kind).arg(links[i].number))
+    return parts.join(" · ")
+  }
+
+  function sectionTitle(group) {
+    if (group === "agent") return strings.t("section.agent")
+    if (group === "filed") return strings.t("section.filed")
+    return strings.t("section.open")
   }
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
@@ -374,52 +258,12 @@ Panel {
   implicitHeight: button.implicitHeight
   readonly property real openPanelIndicatorWidth: button.paintedContentWidth
 
-  onOpenedChanged: if (!opened) {
-    confirmingGithub = false
-  } else {
+  onOpenedChanged: if (opened) {
     cursorActive = false
     reloadStore()
-    refreshRepo()
     Qt.callLater(function() { root.focusComposer() })
   }
 
-  function refreshRepo() {
-    if (repoProbe.running || scriptPath === "") return
-    repoProbe.command = [scriptPath, "repo", "status"]
-    repoProbe.running = true
-  }
-
-  function applyRepoStatus(raw) {
-    var data = ({})
-    try { data = JSON.parse(raw || "{}") } catch (e) { data = ({}) }
-    repoEnabled = data.enabled === true
-    repoRemote = String(data.remote || "")
-  }
-
-  function runRepo(args) {
-    if (repoCmd.running) return
-    repoError = ""
-    repoCmdWasGithub = args.length > 1 && args[1] === "github"
-    repoCmd.command = [scriptPath].concat(args)
-    repoCmd.running = true
-  }
-
-  function repoPrimary() {
-    if (!repoEnabled) runRepo(["repo", "on"])
-    else if (repoRemote === "") confirmingGithub = true
-    else runRepo(["repo", "sync"])
-  }
-
-  // The script's last error line. It is English diagnostic text, shown as
-  // plain text and clipped.
-  function lastErrorLine(raw) {
-    var lines = String(raw || "").split("\n")
-    for (var i = lines.length - 1; i >= 0; i--) {
-      var line = lines[i].replace(/^omawish: /, "").replace(/[\u0000-\u001F\u007F]/g, " ").trim()
-      if (line.length > 0) return line.length > 160 ? line.slice(0, 160) + "…" : line
-    }
-    return ""
-  }
   onWishIndexChanged: scrollCursorIntoView()
 
   FileView {
@@ -436,17 +280,10 @@ Panel {
     stdout: StdioCollector { id: writerOut; waitForEnd: true }
     stderr: StdioCollector { id: writerErr; waitForEnd: true }
     onExited: function(code) {
-      var kind = root.writerKind
-      var printed = String(writerOut.text || "").trim()
-      root.writerKind = ""
       root.reloadStore()
       if (code === 0) {
         root.draftError = ""
         if (root.clearDraftOnSuccess && panel.loadedContent) panel.loadedContent.clearDraft()
-        if (kind === "schedule") {
-          root.notifyScheduled(printed)
-          root.closeSchedule()
-        }
       } else if (code === 2) {
         root.draftError = "empty"
       } else if (code === 3) {
@@ -455,57 +292,11 @@ Panel {
         root.draftError = "full"
       } else if (code === 5) {
         root.draftError = "corrupt"
-      } else if (code === 9) {
-        root.draftError = "minutes"
       } else {
         root.draftError = "failed"
       }
       root.clearDraftOnSuccess = false
     }
-  }
-
-  Process {
-    id: repoProbe
-    stdout: StdioCollector { id: repoOut; waitForEnd: true }
-    onExited: function(code) {
-      if (code === 0) root.applyRepoStatus(repoOut.text)
-    }
-  }
-
-  Process {
-    id: repoCmd
-    stderr: StdioCollector { id: repoErr; waitForEnd: true }
-    onExited: function(code) {
-      root.refreshRepo()
-      root.reloadStore()
-      if (code !== 0) {
-        var detail = root.lastErrorLine(repoErr.text)
-        root.repoError = detail ? strings.t("repo.failed").arg(detail) : strings.t("repo.failedPlain")
-      }
-      if (code === 0 && root.repoCmdWasGithub) {
-        Util.execArgv([
-          "omarchy-notification-send", "--app-name", "Omawish",
-          strings.t("notify.repoTitle"),
-          strings.t("notify.repoBody")
-        ])
-      }
-      root.repoCmdWasGithub = false
-    }
-  }
-
-  Timer {
-    id: scheduleTimer
-    repeat: false
-    onTriggered: {
-      root.fireDue()
-      root.armSchedule()
-    }
-  }
-
-  Timer {
-    id: reloadSoon
-    interval: 400
-    onTriggered: root.reloadStore()
   }
 
   ShellIpc {
@@ -515,7 +306,7 @@ Panel {
     function show(): void { root.open() }
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
-    function file(id: string): string { return root.fileWish(id) ? "ok" : "unknown" }
+    function contribute(id: string): string { return root.contribute(id) ? "ok" : "unknown" }
     function remove(id: string): string { root.removeWish(id); return "ok" }
     function list(): string { return JSON.stringify(root.wishes) }
   }
@@ -524,7 +315,7 @@ Panel {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: root.iconStar
+    text: root.iconBulb
     labelText: !root.vertical && root.shownCount > 0 ? Commons.I18n.formatNumber(root.shownCount) : ""
     tooltipText: root.barTooltip
     onPressed: function(mouseButton) {
@@ -547,35 +338,32 @@ Panel {
       id: keyCatcher
       property string titleText: titleField.text
       anchors.fill: parent
+      // An empty list takes no room: the hero already says nothing is
+      // waiting, and the hint says what Enter does.
+      readonly property bool listShown: !root.storeOk || root.wishes.length > 0
       implicitHeight: headerColumn.implicitHeight + Style.space(8)
-        + Math.max(listColumn.implicitHeight, Style.space(24))
-        + Style.space(8) + footerColumn.implicitHeight
-      blocked: titleField.activeFocus || minutesField.activeFocus || githubConfirm.opened
+        + (listShown ? Math.max(listColumn.implicitHeight, Style.space(24)) + Style.space(8) : 0)
+        + footerColumn.implicitHeight
+      blocked: titleField.activeFocus
       onMoveRequested: function(dx, dy) {
         if (!root.cursorActive) { root.cursorActive = true; return }
         root.moveCursor(dy)
       }
       onActivateRequested: if (root.cursorActive) root.activateCursor()
       onDeleteRequested: root.deleteCursor()
-      onCloseRequested: {
-        if (root.schedulingId !== "") root.closeSchedule()
-        else root.close()
-      }
+      onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(text) {
         if (text === "n" || text === "N") root.focusComposer()
-        else if ((text === "s" || text === "S") && root.focusSection === "wishes") {
+        else if (root.focusSection === "wishes") {
           var wish = root.selectedWish()
-          if (wish && wish.status !== "filed" && wish.status !== "sent") root.openSchedule(wish.id)
+          if (!wish) return
+          if ((text === "p" || text === "P") && wish.status === "sent") root.putBack(wish.id)
         }
       }
 
       function focusComposer() {
         titleField.forceActiveFocus()
-      }
-      function focusMinutes() {
-        minutesField.forceActiveFocus()
-        minutesField.selectAll()
       }
       function clearDraft() {
         titleField.text = ""
@@ -612,7 +400,7 @@ Panel {
           iconComponent: Component {
             Text {
               textFormat: Text.PlainText
-              text: root.iconStar
+              text: root.iconBulb
               color: root.foreground
               font.family: root.fontFamily
               font.pixelSize: Style.font.display
@@ -639,8 +427,7 @@ Panel {
             }
             Keys.onDownPressed: function(event) {
               focus = false
-              if (root.schedulingId !== "") keyCatcher.focusMinutes()
-              else if (root.wishes.length > 0) root.setWishCursor(0)
+              if (root.wishes.length > 0) root.setWishCursor(0)
               event.accepted = true
             }
           }
@@ -656,137 +443,6 @@ Panel {
             fontFamily: root.fontFamily
             enabled: !writer.running && root.storeOk
             onClicked: root.addDraft()
-          }
-        }
-
-        Column {
-          visible: root.schedulingId !== ""
-          width: parent.width
-          spacing: Style.spacing.labelGap
-
-          PanelSectionHeader {
-            text: strings.t("schedule.title")
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            width: parent.width
-          }
-
-          Text {
-            width: parent.width
-            textFormat: Text.PlainText
-            text: root.schedulingTitle
-            elide: Text.ElideRight
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.body
-          }
-
-          Row {
-            id: chips
-            width: parent.width
-            spacing: Style.spacing.sm
-            readonly property real chipWidth: Math.floor((width - spacing * 3) / 4)
-
-            Button {
-              width: chips.chipWidth
-              text: strings.t("schedule.15")
-              tooltipText: strings.t("schedule.15tip")
-              bordered: true
-              foreground: root.foreground
-              accent: root.accent
-              fontFamily: root.fontFamily
-              fontSize: Style.font.bodySmall
-              horizontalPadding: Style.spacing.sm
-              onClicked: root.scheduleMinutes(15)
-            }
-            Button {
-              width: chips.chipWidth
-              text: strings.t("schedule.60")
-              tooltipText: strings.t("schedule.60tip")
-              bordered: true
-              foreground: root.foreground
-              accent: root.accent
-              fontFamily: root.fontFamily
-              fontSize: Style.font.bodySmall
-              horizontalPadding: Style.spacing.sm
-              onClicked: root.scheduleMinutes(60)
-            }
-            Button {
-              width: chips.chipWidth
-              text: strings.t("schedule.240")
-              tooltipText: strings.t("schedule.240tip")
-              bordered: true
-              foreground: root.foreground
-              accent: root.accent
-              fontFamily: root.fontFamily
-              fontSize: Style.font.bodySmall
-              horizontalPadding: Style.spacing.sm
-              onClicked: root.scheduleMinutes(240)
-            }
-            Button {
-              width: chips.chipWidth
-              text: root.morningTime
-              tooltipText: root.tomorrowLabel
-              bordered: true
-              foreground: root.foreground
-              accent: root.accent
-              fontFamily: root.fontFamily
-              fontSize: Style.font.bodySmall
-              horizontalPadding: Style.spacing.sm
-              onClicked: root.scheduleMinutes(root.minutesUntilTomorrowMorning())
-            }
-          }
-
-          Item {
-            width: parent.width
-            implicitHeight: minutesField.implicitHeight
-
-            TextField {
-              id: minutesField
-              anchors.fill: parent
-              trailingPadding: scheduleButton.width + Style.spacing.sm
-              placeholderText: strings.t("schedule.minutes")
-              inputMethodHints: Qt.ImhDigitsOnly
-              validator: IntValidator { bottom: 1; top: 10080 }
-              foreground: root.foreground
-              accent: root.accent
-              onAccepted: root.scheduleMinutes(text)
-              Keys.onEscapePressed: function(event) {
-                root.closeSchedule()
-                event.accepted = true
-              }
-              Keys.onUpPressed: function(event) {
-                titleField.forceActiveFocus()
-                event.accepted = true
-              }
-              Keys.onDownPressed: function(event) {
-                focus = false
-                if (root.wishes.length > 0) root.setWishCursor(0)
-                event.accepted = true
-              }
-            }
-
-            PanelActionButton {
-              id: scheduleButton
-              anchors.right: parent.right
-              anchors.rightMargin: Style.spacing.xs
-              anchors.verticalCenter: parent.verticalCenter
-              iconText: root.iconClock
-              tooltipText: strings.t("schedule.set")
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              enabled: !writer.running
-              onClicked: root.scheduleMinutes(minutesField.text)
-            }
-          }
-
-          Button {
-            visible: root.schedulingExisting
-            text: strings.t("schedule.clear")
-            foreground: root.foreground
-            accent: root.accent
-            fontFamily: root.fontFamily
-            onClicked: root.clearSchedule()
           }
         }
 
@@ -806,6 +462,7 @@ Panel {
 
       Flickable {
         id: wishFlick
+        visible: keyCatcher.listShown
         anchors.top: headerColumn.bottom
         anchors.topMargin: Style.space(8)
         anchors.left: parent.left
@@ -836,31 +493,45 @@ Panel {
             font.pixelSize: Style.font.body
           }
 
-          Text {
-            visible: root.storeOk && root.wishes.length === 0
-            width: parent.width
-            textFormat: Text.PlainText
-            text: strings.t("empty")
-            wrapMode: Text.WordWrap
-            horizontalAlignment: Text.AlignHCenter
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.body
-          }
-
           Column {
             id: wishColumn
             width: parent.width
             spacing: Style.spacing.rowGap
 
+            // One child per item, so an item's index is its child's index.
+            // The first item of each section carries the section's header.
             Repeater {
               model: root.wishes
-              WishRow {
+              Column {
+                id: entry
                 required property var modelData
                 required property int index
+                readonly property string group: Wishes.group(modelData)
+                readonly property bool startsSection: root.sectioned
+                  && (index === 0 || Wishes.group(root.wishes[index - 1]) !== group)
                 width: wishColumn.width
-                wish: modelData
-                rowIndex: index
+                spacing: Style.spacing.labelGap
+
+                Item {
+                  visible: entry.startsSection
+                  width: parent.width
+                  implicitHeight: sectionHeader.implicitHeight + (entry.index > 0 ? Style.spacing.md : 0)
+
+                  PanelSectionHeader {
+                    id: sectionHeader
+                    anchors.bottom: parent.bottom
+                    width: parent.width
+                    text: root.sectionTitle(entry.group)
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                  }
+                }
+
+                WishRow {
+                  width: parent.width
+                  wish: entry.modelData
+                  rowIndex: entry.index
+                }
               }
             }
           }
@@ -874,7 +545,7 @@ Panel {
         anchors.bottom: parent.bottom
         spacing: Style.spacing.labelGap
 
-        PanelSeparator { foreground: root.foreground }
+        PanelSeparator { visible: keyCatcher.listShown; foreground: root.foreground }
 
         // The keys for wherever the keyboard is. Its room stays the same so
         // nothing shifts as the cursor moves.
@@ -889,97 +560,6 @@ Panel {
           font.pixelSize: Style.font.caption
         }
 
-        Item {
-          width: parent.width
-          implicitHeight: Math.max(repoPrimaryButton.implicitHeight, repoLabel.implicitHeight)
-
-          Row {
-            id: repoButtons
-            anchors.left: parent.left
-            anchors.leftMargin: -Style.spacing.sm
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 0
-
-            Button {
-              id: repoPrimaryButton
-              text: root.repoPrimaryLabel
-              fontSize: Style.font.caption
-              foreground: root.dim
-              accent: root.accent
-              fontFamily: root.fontFamily
-              horizontalPadding: Style.spacing.sm
-              enabled: !repoCmd.running
-              onClicked: root.repoPrimary()
-            }
-
-            Button {
-              visible: root.repoEnabled
-              text: strings.t("repo.stop")
-              fontSize: Style.font.caption
-              foreground: root.dim
-              accent: root.accent
-              fontFamily: root.fontFamily
-              horizontalPadding: Style.spacing.sm
-              enabled: !repoCmd.running
-              onClicked: root.runRepo(["repo", "off"])
-            }
-          }
-
-          Text {
-            id: repoLabel
-            anchors.right: parent.right
-            anchors.left: repoButtons.right
-            anchors.leftMargin: Style.spacing.sm
-            anchors.verticalCenter: parent.verticalCenter
-            horizontalAlignment: Text.AlignRight
-            textFormat: Text.PlainText
-            text: root.repoStatusText
-            elide: Text.ElideMiddle
-            color: repoCmd.running ? root.accent : root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-          }
-        }
-
-        Text {
-          visible: root.repoError !== ""
-          width: parent.width
-          textFormat: Text.PlainText
-          text: root.repoError
-          wrapMode: Text.WordWrap
-          maximumLineCount: 3
-          elide: Text.ElideRight
-          color: root.urgent
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-        }
-      }
-
-      // Asked once, before a public repo is made and the list pushed to it.
-      ConfirmDialog {
-        id: githubConfirm
-        anchors.fill: parent
-        z: 20
-        opened: root.confirmingGithub
-        message: strings.t("repo.githubConfirm")
-        confirmText: strings.t("repo.githubConfirmAction")
-        foreground: root.foreground
-        background: Commons.Color.popups.background
-        fontFamily: root.fontFamily
-        onOpenedChanged: {
-          selectedIndex = 0
-          if (opened) forceActiveFocus()
-          else keyCatcher.forceActiveFocus()
-        }
-        Keys.onPressed: function(event) {
-          handleKey(event)
-          event.accepted = true
-        }
-        onCanceled: root.confirmingGithub = false
-        onConfirmed: {
-          root.confirmingGithub = false
-          root.runRepo(["repo", "github"])
-        }
       }
     }
   }
@@ -990,14 +570,12 @@ Panel {
     property int rowIndex: 0
 
     readonly property bool filed: wish && wish.status === "filed"
-    readonly property bool waiting: wish && (wish.status === "sent" || wish.status === "scheduled")
-    readonly property bool canSchedule: wish && wish.status !== "filed" && wish.status !== "sent"
+    readonly property bool waiting: wish && wish.status === "sent"
     readonly property string mark: {
       if (!wish) return ""
-      if (wish.status === "scheduled") return root.iconClock
       if (wish.status === "sent") return root.iconSend
       if (wish.status === "filed") return root.iconCheck
-      return root.iconStar
+      return root.iconBulb
     }
 
     hasCursor: root.cursorActive && root.focusSection === "wishes" && root.wishIndex === rowIndex
@@ -1087,21 +665,21 @@ Panel {
           enabled: row.hasCursor
 
           PanelActionButton {
-            visible: row.canSchedule
-            iconText: root.iconClock
-            tooltipText: row.wish && row.wish.status === "scheduled" ? strings.t("wish.reschedule") : strings.t("wish.schedule")
+            visible: !!Wishes.latestLink(row.wish)
+            iconText: root.iconOpen
+            tooltipText: strings.t("wish.openLink")
             foreground: root.foreground
             fontFamily: root.fontFamily
-            onClicked: if (row.wish) root.openSchedule(row.wish.id)
+            onClicked: root.openLink(Wishes.latestLink(row.wish))
           }
 
           PanelActionButton {
-            visible: !!row.wish && row.wish.url !== ""
-            iconText: root.iconOpen
-            tooltipText: strings.t("wish.open")
+            visible: !!row.wish && row.wish.status === "sent"
+            iconText: root.iconPutBack
+            tooltipText: strings.t("wish.putBack")
             foreground: root.foreground
             fontFamily: root.fontFamily
-            onClicked: root.openDiscussion(row.wish.url)
+            onClicked: if (row.wish) root.putBack(row.wish.id)
           }
 
           PanelActionButton {
@@ -1111,7 +689,7 @@ Panel {
               : strings.t("wish.file")
             foreground: root.foreground
             fontFamily: root.fontFamily
-            onClicked: if (row.wish) root.fileWish(row.wish.id)
+            onClicked: if (row.wish) root.contribute(row.wish.id)
           }
 
           PanelActionButton {

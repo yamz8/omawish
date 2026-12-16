@@ -2,16 +2,16 @@
   "schemaVersion": 1,
   "id": "yamz8.omawish",
   "name": "Omawish",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "author": "yamz8",
-  "description": "A wishlist of things you want in Omarchy, handed to your agent to file as a suggestion",
+  "description": "A list of features, fixes and bugs you want in Omarchy, taken upstream by your agent and tracked here",
   "kinds": ["bar-widget"],
   "entryPoints": {
     "barWidget": "Panel.qml"
   },
   "barWidget": {
     "displayName": "Omawish",
-    "description": "Wishlist of Omarchy ideas. Hand one to your agent and it files the suggestion.",
+    "description": "Things you want in Omarchy. Send one to your agent with omarchy-contribute, and see what it filed.",
     "category": "Tools",
     "allowMultiple": false,
     "defaultSection": "right"

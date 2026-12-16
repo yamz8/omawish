@@ -9,8 +9,8 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 script="$root/omawish"
 tmp=$(mktemp -d)
 export XDG_STATE_HOME="$tmp/state"
-export OMAWISH_NO_TIMER=1
 export OMAWISH_NO_GH=1
+export OMAWISH_NO_NOTIFY=1
 trap 'rm -rf "$tmp"' EXIT
 
 fail() {
@@ -105,6 +105,33 @@ list=$tmp/state/omarchy/omawish/wishes.json
 XDG_STATE_HOME="$machine_b" "$script" repo sync
 [[ -z $(jq -r --arg id "$gone_id" '.wishes[] | select(.id == $id) | .id' "$machine_b/omarchy/omawish/wishes.json") ]] \
   || fail "machine B kept the removed wish"
+
+# The side whose copy wins an item still gives up its links to the merge,
+# whichever order the two files come in.
+merge_fn=$(sed -n '/^merge_wish_files()/,/^}/p' "$script")
+eval "$merge_fn"
+older='{"wishes":[{"id":"wx1","title":"t","status":"filed","createdAt":"1","filedAt":"2026-01-01T00:00:01Z","links":[{"kind":"issue","url":"https://github.com/omacom/omarchy/issues/101","at":"2026-01-01T00:00:01Z"}]}]}'
+newer='{"wishes":[{"id":"wx1","title":"t","status":"filed","createdAt":"1","filedAt":"2026-01-01T00:00:02Z","links":[{"kind":"pr","url":"https://github.com/omacom/omarchy/pull/102","at":"2026-01-01T00:00:02Z"}]}]}'
+printf '%s\n' "$older" >"$tmp/older.json"
+printf '%s\n' "$newer" >"$tmp/newer.json"
+for pair in "older newer" "newer older"; do
+  read -r first second <<<"$pair"
+  got=$(merge_wish_files "$tmp/$first.json" "$tmp/$second.json" | jq -r '[.wishes[0].links[].url | split("/")[-1]] | join(",")')
+  [[ $got == 101,102 ]] || fail "merging $first with $second kept only $got"
+done
+
+# Both machines record a link on the same item at once; the merge keeps both.
+XDG_STATE_HOME="$machine_b" "$script" repo sync
+"$script" repo sync
+"$script" record "$id" issue 'https://github.com/omacom/omarchy/issues/101'
+XDG_STATE_HOME="$machine_b" "$script" record "$id" pr 'https://github.com/omacom/omarchy/pull/102'
+XDG_STATE_HOME="$machine_b" "$script" repo sync
+"$script" repo sync
+kinds=$(jq -r --arg id "$id" '[.wishes[] | select(.id == $id) | .links[].url] | join(" ")' "$list")
+for want in discussions/7 issues/101 pull/102; do
+  [[ $kinds == *"$want"* ]] || fail "merge lost the $want link: $kinds"
+done
+[[ $(jq -r --arg id "$id" '.wishes[] | select(.id == $id) | has("url")' "$list") == false ]] || fail "merge kept the 1.2 url field"
 
 # A machine with no git identity still commits.
 (
