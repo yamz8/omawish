@@ -155,9 +155,9 @@ for title in '--sticky' '<b>x</b><img src="https://example.invalid/t">'; do
   noted=$("$script" add "$title")
   rm -f -- "$OMAWISH_TEST_NOTE"
   schedule_by_hand "$noted"
-  PATH="$bin:$PATH" OMAWISH_NO_NOTIFY= "$script" file "$noted"
+  PATH="$bin:$PATH" OMAWISH_NO_NOTIFY='' "$script" file "$noted"
   [[ ! -e $OMAWISH_TEST_NOTE ]] || fail "an old timer posted a notification"
-  PATH="$bin:$PATH" OMAWISH_NO_NOTIFY= "$script" record "$noted" issue 'https://github.com/omacom/omarchy/issues/9'
+  PATH="$bin:$PATH" OMAWISH_NO_NOTIFY='' "$script" record "$noted" issue 'https://github.com/omacom/omarchy/issues/9'
   mapfile -t note <"$OMAWISH_TEST_NOTE"
   [[ ${note[2]} == "Filed: $title" ]] || fail "record headline not prefixed: ${note[2]}"
   [[ ${note[3]} == "Issue #9 on Omarchy" ]] || fail "record description is not the fixed string: ${note[3]}"
